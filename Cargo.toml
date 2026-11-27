@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 # Native GPUI window, components, themes and Lucide icons.
-gpui-kit = "0.9"
+gpui-kit = "0.10"
 async-channel = "2"
 
 # SSH protocol and terminal emulation.
@@ -33,6 +33,10 @@ zeroize = "1"
 keyring = "4"
 rand = "0.10"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+
+[features]
+# The in-process SSH server (`ssh::test_server`) and `MemoryKeyring`, for apps that embed RusSSH.
+test-support = []
 
 [dev-dependencies]
 gpui-pre = { version = "=0.3.12", features = ["test-support"] }

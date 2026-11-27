@@ -240,7 +240,7 @@ fn session(this: &RusSsh, cx: &App) -> (Option<&'static str>, bool) {
 
 #[gpui_kit::test]
 fn first_connection_with_the_keyboard_only(cx: &mut TestAppContext) {
-    let server = crate::ssh::tests::start_server(&[russh::MethodKind::Password], None);
+    let server = crate::ssh::test_server::start_server(&[russh::MethodKind::Password], None);
     let (window, view, _dir) = open(cx);
     update(window, &view, cx, |this, window, cx| {
         let target = Target {
@@ -363,7 +363,7 @@ fn key_dialog_enter_validates_and_generates_instead_of_discarding(cx: &mut TestA
 fn prompt_allows_tab_navigation_and_known_hosts_search_renders_empty_state(
     cx: &mut TestAppContext,
 ) {
-    let server = crate::ssh::tests::start_server(&[russh::MethodKind::Password], None);
+    let server = crate::ssh::test_server::start_server(&[russh::MethodKind::Password], None);
     let (window, view, _dir) = open(cx);
 
     // Known Hosts page with entries and a non-matching search renders cleanly.
@@ -502,7 +502,7 @@ fn deleting_unencrypted_key_does_not_touch_keyring(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn session_appearance_panel_switches_themes_and_views_live(cx: &mut TestAppContext) {
-    let server = crate::ssh::tests::start_server(&[russh::MethodKind::Password], None);
+    let server = crate::ssh::test_server::start_server(&[russh::MethodKind::Password], None);
     let (window, view, _dir) = open(cx);
     update(window, &view, cx, |this, window, cx| {
         this.known
@@ -563,4 +563,124 @@ fn session_appearance_panel_switches_themes_and_views_live(cx: &mut TestAppConte
     cx.simulate_keystrokes(window, "ctrl-shift-b");
     draw(window, cx);
     cx.update(|cx| assert!(!view.read(cx).panel_open));
+}
+
+/// An app that embeds RusSSH the way Relay does: its own navigation and tabs around the vault's
+/// pages and the active session.
+struct Shell {
+    vault: Entity<RusSsh>,
+    events: Vec<VaultEvent>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.vault.update(cx, |vault, cx| {
+            vault
+                .render_session(window, cx)
+                .unwrap_or_else(|| vault.render_page(window, cx))
+        });
+        div().size_full().child(body)
+    }
+}
+
+#[gpui_kit::test]
+fn embedded_in_another_app(cx: &mut TestAppContext) {
+    let server = crate::ssh::test_server::start_server(&[russh::MethodKind::Password], None);
+    let app_accent: Hsla = rgb(0xff0000).into();
+    let app_background = cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.bind_keys(crate::terminal::view::key_bindings());
+        cx.bind_keys(session::key_bindings());
+        cx.bind_keys(embedded_key_bindings());
+        let ours = theme::palette(cx);
+        let app = Palette {
+            accent: app_accent,
+            ..ours
+        };
+        theme::set_palettes(app, app, cx);
+        cx.theme().colors.background
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let stores = Stores {
+        hosts: HostStore::in_memory(),
+        keychain: Keychain::at(dir.path()),
+        known: KnownHostStore::in_memory(),
+        settings: AppSettings::default(),
+    };
+    let (window, shell) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            cx.new(|cx| {
+                let secrets = Arc::new(MemoryKeyring::default());
+                let vault = cx.new(|cx| RusSsh::embedded(stores, secrets, window, cx));
+                let subscriptions = vec![
+                    cx.observe(&vault, |_, _, cx| cx.notify()),
+                    cx.subscribe(&vault, |shell: &mut Shell, _, event: &VaultEvent, _| {
+                        shell.events.push(*event)
+                    }),
+                ];
+                Shell {
+                    vault,
+                    events: Vec::new(),
+                    _subscriptions: subscriptions,
+                }
+            })
+        })
+        .expect("open test window")
+    });
+    draw(window, cx);
+    let vault = cx.update(|cx| shell.read(cx).vault.clone());
+    cx.update(|cx| {
+        assert_eq!(
+            cx.theme().colors.background,
+            app_background,
+            "the app keeps its own theme"
+        );
+        assert_eq!(
+            theme::palette(cx).accent,
+            app_accent,
+            "RusSSH uses the app's colors"
+        );
+    });
+
+    for (page, _, _) in Page::ALL {
+        update(window, &vault, cx, |this, window, cx| {
+            this.show_vault(page, window, cx)
+        });
+        draw(window, cx);
+    }
+
+    // Connecting shows the new session and tells the app.
+    update(window, &vault, cx, |this, window, cx| {
+        let target = Target {
+            user: Some("tester".into()),
+            host: "127.0.0.1".into(),
+            port: Some(server.port),
+        };
+        this.quick_connect(target, window, cx);
+    });
+    draw(window, cx);
+    let id = cx
+        .update(|cx| vault.read(cx).active())
+        .expect("the new session is shown");
+    cx.update(|cx| {
+        assert_eq!(
+            shell.read(cx).events.last(),
+            Some(&VaultEvent::Activated(Some(id)))
+        )
+    });
+    wait_until(window, &vault, cx, "the host key prompt", |this, cx| {
+        session(this, cx).0 == Some("host-key")
+    });
+
+    // The session's own shortcuts work inside the app: Ctrl+Shift+W closes it.
+    cx.simulate_keystrokes(window, "ctrl-shift-w");
+    draw(window, cx);
+    cx.update(|cx| {
+        assert_eq!(vault.read(cx).sessions().count(), 0);
+        assert_eq!(
+            shell.read(cx).events.last(),
+            Some(&VaultEvent::Activated(None))
+        );
+    });
 }

@@ -10,7 +10,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const SERVICE: &str = "russsh";
+/// RusSSH's own keyring service name.
+pub const SERVICE: &str = "russsh";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SecretId {
@@ -35,11 +36,29 @@ pub trait SecretBackend: Send + Sync + 'static {
 
 pub type Secrets = Arc<dyn SecretBackend>;
 
-pub struct DesktopKeyring;
+/// The desktop keyring. Entries are stored under a service name: RusSSH's own ([`SERVICE`]) or
+/// the embedding app's, so the two keep separate secrets.
+pub struct DesktopKeyring {
+    service: String,
+}
+
+impl DesktopKeyring {
+    pub fn new(service: impl Into<String>) -> Self {
+        Self {
+            service: service.into(),
+        }
+    }
+}
+
+impl Default for DesktopKeyring {
+    fn default() -> Self {
+        Self::new(SERVICE)
+    }
+}
 
 impl SecretBackend for DesktopKeyring {
     fn load(&self, id: SecretId) -> anyhow::Result<Option<Zeroizing<String>>> {
-        match keyring::Entry::new(SERVICE, &id.key())?.get_password() {
+        match keyring::Entry::new(&self.service, &id.key())?.get_password() {
             Ok(secret) => Ok(Some(Zeroizing::new(secret))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.into()),
@@ -47,12 +66,12 @@ impl SecretBackend for DesktopKeyring {
     }
 
     fn save(&self, id: SecretId, secret: &str) -> anyhow::Result<()> {
-        keyring::Entry::new(SERVICE, &id.key())?.set_password(secret)?;
+        keyring::Entry::new(&self.service, &id.key())?.set_password(secret)?;
         Ok(())
     }
 
     fn delete(&self, id: SecretId) -> anyhow::Result<()> {
-        match keyring::Entry::new(SERVICE, &id.key())?.delete_credential() {
+        match keyring::Entry::new(&self.service, &id.key())?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.into()),
         }
@@ -60,11 +79,11 @@ impl SecretBackend for DesktopKeyring {
 }
 
 /// An in-memory keyring for tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct MemoryKeyring(parking_lot::Mutex<std::collections::HashMap<SecretId, String>>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl SecretBackend for MemoryKeyring {
     fn load(&self, id: SecretId) -> anyhow::Result<Option<Zeroizing<String>>> {
         Ok(self.0.lock().get(&id).cloned().map(Zeroizing::new))

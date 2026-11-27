@@ -74,7 +74,8 @@ fn theme_preview(scheme: &'static Scheme, p: &Palette) -> impl IntoElement {
 }
 
 impl RusSsh {
-    pub(super) fn toggle_session_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens or closes the Appearance & session panel beside the active session.
+    pub fn toggle_session_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active.is_none() {
             return;
         }

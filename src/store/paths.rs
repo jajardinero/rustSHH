@@ -1,8 +1,31 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use directories::ProjectDirs;
 
 use crate::APP_ID;
+
+/// Where an app that embeds RusSSH keeps the vault. Without it, RusSSH uses its own XDG
+/// directories (or `RUSSSH_HOME`).
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    /// Hosts, keychain metadata and settings.
+    pub config: PathBuf,
+    /// Private keys and known hosts.
+    pub data: PathBuf,
+    /// Log files.
+    pub logs: PathBuf,
+}
+
+static DIRS: OnceLock<Dirs> = OnceLock::new();
+
+/// Puts the vault in `dirs` instead of RusSSH's own directories. Call it once, before loading
+/// any store. Later calls are ignored.
+pub fn init(dirs: Dirs) {
+    if DIRS.set(dirs).is_err() {
+        tracing::warn!("vault directories were already set; keeping the first ones");
+    }
+}
 
 /// Set `RUSSSH_HOME` to keep all config, data and logs under one directory (for development and
 /// tests) instead of the XDG locations.
@@ -22,6 +45,9 @@ fn fallback() -> PathBuf {
 
 /// `~/.config/russsh`: hosts, keychain metadata and settings.
 pub fn config_dir() -> PathBuf {
+    if let Some(dirs) = DIRS.get() {
+        return dirs.config.clone();
+    }
     if let Some(home) = override_dir() {
         return home.join("config");
     }
@@ -32,6 +58,9 @@ pub fn config_dir() -> PathBuf {
 
 /// `~/.local/share/russsh`: private keys and known hosts.
 pub fn data_dir() -> PathBuf {
+    if let Some(dirs) = DIRS.get() {
+        return dirs.data.clone();
+    }
     if let Some(home) = override_dir() {
         return home.join("data");
     }
@@ -47,6 +76,9 @@ pub fn keys_dir() -> PathBuf {
 
 /// `~/.local/state/russsh/logs`
 pub fn log_dir() -> PathBuf {
+    if let Some(dirs) = DIRS.get() {
+        return dirs.logs.clone();
+    }
     if let Some(home) = override_dir() {
         return home.join("logs");
     }

@@ -1,18 +1,10 @@
 //! RusSSH: an SSH client with a vault of hosts and keys, built on GPUI Kit.
 
-mod app;
-mod ssh;
-mod store;
-mod terminal;
-mod ui;
-
 use clap::Parser;
+use russsh::{APP_ID, APP_NAME, app, store, ui};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{EnvFilter, fmt};
-
-pub const APP_NAME: &str = "RusSSH";
-pub const APP_ID: &str = "russsh";
 
 #[derive(Parser, Debug)]
 #[command(version, about = "An SSH client with a vault of hosts and keys")]

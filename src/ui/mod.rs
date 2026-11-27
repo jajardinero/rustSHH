@@ -1,5 +1,9 @@
 //! The RusSSH window: a title bar holding the Vault tab and session tabs, the vault (sidebar plus
 //! Hosts, Keychain, Known Hosts and Settings) and the active session.
+//!
+//! Another GPUI Kit app can embed the same view ([`RusSsh::embedded`]): it draws its own
+//! navigation and tabs, and asks this view for the vault pages ([`RusSsh::render_page`]) and the
+//! active session ([`RusSsh::render_session`]).
 
 mod host_editor;
 mod hosts;
@@ -29,7 +33,7 @@ use gpui_kit::{prelude::*, *};
 use uuid::Uuid;
 
 use self::host_editor::{GroupEditor, HostEditor};
-use self::session::{ConnectRequest, SessionView, SessionViewEvent, Status, TabId};
+use self::session::{ConnectRequest, SessionViewEvent};
 use self::session_panel::SessionPanelTab;
 use self::theme::Palette;
 use crate::ssh::{ConnectParams, KeySource, Wake};
@@ -75,18 +79,65 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 }
 
 pub use self::session::key_bindings as session_key_bindings;
+pub use self::session::{SessionView, Status, TabId};
+
+/// The key context around the active session when RusSSH is embedded; see
+/// [`embedded_key_bindings`].
+pub const SESSION_CONTEXT: &str = "SshSession";
+
+/// Session shortcuts for an app that embeds RusSSH. They only apply inside a session, unlike the
+/// standalone app's [`key_bindings`], which are global.
+pub fn embedded_key_bindings() -> Vec<KeyBinding> {
+    let context = Some(SESSION_CONTEXT);
+    vec![
+        KeyBinding::new("ctrl-shift-w", CloseTab, context),
+        KeyBinding::new("ctrl-shift-b", TogglePanel, context),
+        KeyBinding::new("ctrl-=", ZoomIn, context),
+        KeyBinding::new("ctrl-+", ZoomIn, context),
+        KeyBinding::new("ctrl--", ZoomOut, context),
+        KeyBinding::new("ctrl-0", ZoomReset, context),
+    ]
+}
+
+/// Whether RusSSH owns the window or lives inside another app's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// RusSSH's own window: its title bar, tabs, sidebar and theme.
+    Standalone,
+    /// Inside another app, which draws the navigation and tabs and owns the window title and the
+    /// GPUI Kit theme.
+    Embedded,
+}
+
+/// Sent when the shown session changes: a new session opened (`Some`), the user picked a session,
+/// or the last shown one closed (`None`, back to the vault). An embedding app follows it with its
+/// own tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultEvent {
+    Activated(Option<TabId>),
+}
 
 /// Started from the command line: `russsh user@host:port`.
 pub struct LaunchRequest {
     pub target: Target,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Hosts,
     Keychain,
     KnownHosts,
     Settings,
+}
+
+impl Page {
+    /// Every page, in sidebar order, with its label and icon.
+    pub const ALL: [(Page, &'static str, IconName); 4] = [
+        (Page::Hosts, "Hosts", IconName::Server),
+        (Page::Keychain, "Keychain", IconName::KeyRound),
+        (Page::KnownHosts, "Known Hosts", IconName::ShieldCheck),
+        (Page::Settings, "Settings", IconName::Settings),
+    ];
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,6 +153,7 @@ struct SessionTab {
 }
 
 pub struct RusSsh {
+    mode: Mode,
     hosts: HostStore,
     keychain: Keychain,
     known: KnownHostStore,
@@ -150,7 +202,10 @@ pub fn local_username() -> String {
         .unwrap_or_else(|_| "root".into())
 }
 
+impl EventEmitter<VaultEvent> for RusSsh {}
+
 impl RusSsh {
+    /// RusSSH as its own window.
     pub fn new(
         stores: Stores,
         launch: Option<LaunchRequest>,
@@ -158,6 +213,32 @@ impl RusSsh {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(Mode::Standalone, stores, launch, secrets, window, cx)
+    }
+
+    /// RusSSH inside another app's window. The app draws the vault pages with
+    /// [`render_page`](Self::render_page) and the active session with
+    /// [`render_session`](Self::render_session), switches with [`show_vault`](Self::show_vault)
+    /// and [`activate`](Self::activate), and follows [`VaultEvent`]s. Its colors come from
+    /// [`theme::set_palettes`].
+    pub fn embedded(
+        stores: Stores,
+        secrets: Secrets,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(Mode::Embedded, stores, None, secrets, window, cx)
+    }
+
+    fn build(
+        mode: Mode,
+        stores: Stores,
+        launch: Option<LaunchRequest>,
+        secrets: Secrets,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let standalone = mode == Mode::Standalone;
         let Stores {
             hosts,
             keychain,
@@ -173,7 +254,9 @@ impl RusSsh {
             tracing::warn!(font = %settings.font_family, "terminal font isn't installed, using the default");
             settings.font_family.clear();
         }
-        theme::apply(settings.theme, window, cx);
+        if standalone {
+            theme::apply(settings.theme, window, cx);
+        }
         colors::set_active(&settings.color_scheme);
 
         let search = cx.new(|cx| {
@@ -217,15 +300,18 @@ impl RusSsh {
                 },
             ),
             cx.subscribe(&known_search, |_, _, _: &InputEvent, cx| cx.notify()),
-            cx.observe_window_appearance(window, |this, window, cx| {
+        ];
+        if standalone {
+            subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
                 if this.settings.theme == crate::store::settings::ThemePref::System {
                     theme::apply(this.settings.theme, window, cx);
                 }
-            }),
-        ];
+            }));
+        }
         subscriptions.extend(settings_form.subscribe(window, cx));
 
         let mut this = Self {
+            mode,
             hosts,
             keychain,
             known,
@@ -250,7 +336,7 @@ impl RusSsh {
 
         if let Some(launch) = launch {
             this.quick_connect(launch.target, window, cx);
-        } else {
+        } else if standalone {
             let search = this.search.clone();
             window.defer(cx, move |window, cx| {
                 search.update(cx, |s, cx| s.focus(window, cx))
@@ -277,7 +363,9 @@ impl RusSsh {
 
     /// Applies changed settings everywhere and saves them.
     pub(crate) fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        theme::apply(self.settings.theme, window, cx);
+        if self.mode == Mode::Standalone {
+            theme::apply(self.settings.theme, window, cx);
+        }
         colors::set_active(&self.settings.color_scheme);
         let style = self.term_style(cx);
         let scrollback = self.settings.scrollback;
@@ -515,30 +603,52 @@ impl RusSsh {
 
     // ---- Tabs -------------------------------------------------------------------------------
 
-    fn activate(&mut self, id: Option<TabId>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the session `id`, or the vault with `None`.
+    pub fn activate(&mut self, id: Option<TabId>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = id.filter(|id| self.tabs.iter().any(|t| t.id == *id));
         self.active = id;
+        let standalone = self.mode == Mode::Standalone;
         match id.and_then(|id| self.tabs.iter().find(|t| t.id == id)) {
             Some(tab) => {
                 let view = tab.view.clone();
-                window.set_window_title(&format!(
-                    "{} — {}",
-                    view.read(cx).title(),
-                    crate::APP_NAME
-                ));
+                if standalone {
+                    window.set_window_title(&format!(
+                        "{} — {}",
+                        view.read(cx).title(),
+                        crate::APP_NAME
+                    ));
+                }
                 view.update(cx, |view, cx| view.mark_seen(cx));
                 window.defer(cx, move |window, cx| {
                     view.read(cx).focus_target(cx).focus(window, cx)
                 });
             }
-            None => {
+            None if standalone => {
                 window.set_window_title(crate::APP_NAME);
                 self.focus.focus(window, cx);
             }
+            None => {}
         }
+        cx.emit(VaultEvent::Activated(id));
         cx.notify();
     }
 
-    fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+    /// The session shown, if any.
+    pub fn active(&self) -> Option<TabId> {
+        self.active
+    }
+
+    /// The open sessions, in tab order.
+    pub fn sessions(&self) -> impl Iterator<Item = &Entity<SessionView>> {
+        self.tabs.iter().map(|tab| &tab.view)
+    }
+
+    /// The vault page shown when no session is.
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    pub fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
@@ -575,7 +685,8 @@ impl RusSsh {
         self.activate(id, window, cx);
     }
 
-    fn show_vault(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows a vault page (and no session).
+    pub fn show_vault(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.activate(None, window, cx);
         if page == Page::Hosts {
@@ -1080,39 +1191,89 @@ fn truncate(text: &str, max: usize) -> String {
     }
 }
 
+impl RusSsh {
+    /// The current vault page: Hosts, Keychain, Known Hosts or Settings.
+    pub fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = theme::palette(cx);
+        let page = match self.page {
+            Page::Hosts => self.render_hosts(&p, window, cx).into_any_element(),
+            Page::Keychain => self.render_keychain(&p, window, cx).into_any_element(),
+            Page::KnownHosts => self.render_known_hosts(&p, cx).into_any_element(),
+            Page::Settings => self.render_settings(&p, cx).into_any_element(),
+        };
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(p.content)
+            .text_color(p.text)
+            .text_sm()
+            .child(page)
+            .into_any_element()
+    }
+
+    /// The active session's terminal (and the Appearance & session panel when it's open), or
+    /// `None` while the vault is shown.
+    pub fn render_session(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = theme::palette(cx);
+        let view = self
+            .active
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .map(|t| t.view.clone())?;
+        Some(
+            h_flex()
+                .id("ssh-session")
+                .key_context(SESSION_CONTEXT)
+                .size_full()
+                .bg(crate::terminal::element::hsla(colors::active().background))
+                .text_color(p.text)
+                .text_sm()
+                .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                    if let Some(id) = this.active {
+                        this.close_tab(id, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
+                    this.toggle_session_panel(window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &ZoomIn, window, cx| this.zoom(Some(1.0), window, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ZoomOut, window, cx| this.zoom(Some(-1.0), window, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &ZoomReset, window, cx| this.zoom(None, window, cx)),
+                )
+                .child(div().flex_1().min_w_0().h_full().child(view.clone()))
+                .when(self.panel_open, |el| {
+                    el.child(self.render_session_panel(&view, &p, cx))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Whether the Appearance & session panel is open beside sessions.
+    pub fn session_panel_open(&self) -> bool {
+        self.panel_open
+    }
+}
+
 impl Render for RusSsh {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = theme::palette(cx);
-        let active = self
-            .active
-            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-            .map(|t| t.view.clone());
-
-        let body =
-            match active {
-                Some(view) => h_flex()
-                    .size_full()
-                    .bg(crate::terminal::element::hsla(colors::active().background))
-                    .child(div().flex_1().min_w_0().h_full().child(view.clone()))
-                    .when(self.panel_open, |el| {
-                        el.child(self.render_session_panel(&view, &p, cx))
-                    })
-                    .into_any_element(),
-                None => h_flex()
-                    .size_full()
-                    .child(self.render_sidebar(&p, cx))
-                    .child(v_flex().flex_1().min_w_0().h_full().bg(p.content).child(
-                        match self.page {
-                            Page::Hosts => self.render_hosts(&p, window, cx).into_any_element(),
-                            Page::Keychain => {
-                                self.render_keychain(&p, window, cx).into_any_element()
-                            }
-                            Page::KnownHosts => self.render_known_hosts(&p, cx).into_any_element(),
-                            Page::Settings => self.render_settings(&p, cx).into_any_element(),
-                        },
-                    ))
-                    .into_any_element(),
-            };
+        let body = match self.render_session(window, cx) {
+            Some(session) => session,
+            None => h_flex()
+                .size_full()
+                .child(self.render_sidebar(&p, cx))
+                .child(self.render_page(window, cx))
+                .into_any_element(),
+        };
 
         v_flex()
             .id("russsh")

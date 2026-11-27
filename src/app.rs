@@ -38,7 +38,7 @@ pub fn run(launch: Option<LaunchRequest>) {
                 }),
                 ..TitleBar::window_options()
             };
-            let secrets = Arc::new(DesktopKeyring);
+            let secrets = Arc::new(DesktopKeyring::default());
             if let Err(error) = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| RusSsh::new(Stores::load(), launch, secrets, window, cx))
             }) {

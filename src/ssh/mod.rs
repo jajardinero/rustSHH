@@ -4,8 +4,10 @@
 mod auth;
 mod handler;
 mod session;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_server;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 
 use std::path::PathBuf;
 use std::sync::Arc;

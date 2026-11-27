@@ -299,22 +299,25 @@ impl RusSsh {
         let s = self.settings.clone();
         let form = &self.settings_form;
 
-        let appearance = card("Appearance", p).child(row(
-            "Theme",
-            "Follow the desktop with System.",
-            self.segmented(
-                "theme",
-                &[
-                    (ThemePref::Dark, "Dark"),
-                    (ThemePref::Light, "Light"),
-                    (ThemePref::System, "System"),
-                ],
-                s.theme,
-                |settings, value| settings.theme = value,
-                cx,
-            ),
-            p,
-        ));
+        // Embedded, the host app's theme applies, so the theme choice is its own.
+        let appearance = (self.mode == super::Mode::Standalone).then(|| {
+            card("Appearance", p).child(row(
+                "Theme",
+                "Follow the desktop with System.",
+                self.segmented(
+                    "theme",
+                    &[
+                        (ThemePref::Dark, "Dark"),
+                        (ThemePref::Light, "Light"),
+                        (ThemePref::System, "System"),
+                    ],
+                    s.theme,
+                    |settings, value| settings.theme = value,
+                    cx,
+                ),
+                p,
+            ))
+        });
 
         let terminal = card("Terminal", p)
             .child(row("Font", "Monospace fonts installed on this computer.", div().w(px(260.)).child(Select::new(&form.font)), p))
@@ -454,7 +457,7 @@ impl RusSsh {
                         v_flex()
                             .max_w(px(820.))
                             .gap_4()
-                            .child(appearance)
+                            .children(appearance)
                             .child(terminal)
                             .child(connection)
                             .child(about),

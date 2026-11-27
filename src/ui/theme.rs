@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Rgba, SharedString, Window, WindowAppearance, rgb};
+use gpui_kit::{App, Global, Hsla, Rgba, SharedString, Window, WindowAppearance, rgb};
 
 use crate::store::settings::ThemePref;
 
@@ -60,11 +60,27 @@ const LIGHT: fn() -> Palette = || Palette {
     warning: c(0xc27c0e),
 };
 
+/// An embedding app's colors, used in place of RusSSH's own.
+struct EmbeddedPalettes {
+    dark: Palette,
+    light: Palette,
+}
+
+impl Global for EmbeddedPalettes {}
+
+/// Draws RusSSH in an embedding app's colors: `dark` while GPUI Kit's theme is dark, `light`
+/// otherwise. The app keeps the GPUI Kit theme itself.
+pub fn set_palettes(dark: Palette, light: Palette, cx: &mut App) {
+    cx.set_global(EmbeddedPalettes { dark, light });
+}
+
 pub fn palette(cx: &App) -> Palette {
-    if Theme::global(cx).mode == ThemeMode::Dark {
-        DARK()
-    } else {
-        LIGHT()
+    let dark = Theme::global(cx).mode == ThemeMode::Dark;
+    match cx.try_global::<EmbeddedPalettes>() {
+        Some(embedded) if dark => embedded.dark,
+        Some(embedded) => embedded.light,
+        None if dark => DARK(),
+        None => LIGHT(),
     }
 }
 
